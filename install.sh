@@ -38,7 +38,23 @@ curl -fsSL -o "$PKG_DIR/libopenvr_api_64.so" \
   "https://raw.githubusercontent.com/ValveSoftware/openvr/$OPENVR_TAG/bin/$OPENVR_ARCH/libopenvr_api.so"
 
 echo "==> Setting it to start with the headset"
-cat > "$UNIT_DIR/air-alert-overlay.service" <<UNIT
+# Small launcher that restarts the app if it exits (needed for in-app updates).
+cat > "$INSTALL_DIR/run.sh" <<RUN
+#!/usr/bin/env bash
+while true; do "$LIBS/bin/python" "$INSTALL_DIR/alert_overlay.py"; sleep 5; done
+RUN
+chmod 755 "$INSTALL_DIR/run.sh"
+
+# Started from a double-click there may be no user-session variables; point at the standard locations.
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+
+# Clean up anything from an earlier install first.
+pkill -f "$INSTALL_DIR/run.sh" 2>/dev/null || true
+rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/air-alert-overlay.desktop"
+
+if systemctl --user daemon-reload 2>/dev/null; then
+  cat > "$UNIT_DIR/air-alert-overlay.service" <<UNIT
 [Unit]
 Description=Air Alert Overlay (SteamVR overlay)
 StartLimitIntervalSec=300
@@ -52,9 +68,23 @@ RestartSec=5
 [Install]
 WantedBy=default.target
 UNIT
-systemctl --user daemon-reload
-systemctl --user enable air-alert-overlay.service
-systemctl --user restart air-alert-overlay.service
+  systemctl --user daemon-reload
+  systemctl --user enable air-alert-overlay.service
+  systemctl --user restart air-alert-overlay.service
+  echo "(autostart: system service)"
+else
+  # No user service manager available: start with the desktop session instead.
+  mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
+  cat > "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/air-alert-overlay.desktop" <<AUTO
+[Desktop Entry]
+Type=Application
+Name=Air Alert Overlay
+Exec=$INSTALL_DIR/run.sh
+X-KDE-autostart-after=panel
+AUTO
+  nohup setsid "$INSTALL_DIR/run.sh" >/dev/null 2>&1 &
+  echo "(autostart: desktop login entry)"
+fi
 
 echo
 echo "Done! Put on the headset, open the SteamVR dashboard and pick the 'Air Alert' tab to choose your city."
