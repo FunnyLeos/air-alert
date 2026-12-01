@@ -54,6 +54,11 @@ pkill -f "$INSTALL_DIR/run.sh" 2>/dev/null || true
 rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/air-alert-overlay.desktop"
 
 if systemctl --user daemon-reload 2>/dev/null; then
+  HAVE_SD=1
+else
+  HAVE_SD=0
+fi
+if [ "$HAVE_SD" = 1 ]; then
   cat > "$UNIT_DIR/air-alert-overlay.service" <<UNIT
 [Unit]
 Description=Air Alert Overlay (SteamVR overlay)
@@ -68,11 +73,15 @@ RestartSec=5
 [Install]
 WantedBy=default.target
 UNIT
-  systemctl --user daemon-reload
-  systemctl --user enable air-alert-overlay.service
-  systemctl --user restart air-alert-overlay.service
-  echo "(autostart: system service)"
-else
+  if systemctl --user daemon-reload 2>/dev/null \
+     && systemctl --user enable air-alert-overlay.service 2>/dev/null \
+     && systemctl --user restart air-alert-overlay.service 2>/dev/null; then
+    echo "(autostart: system service)"
+  else
+    HAVE_SD=0
+  fi
+fi
+if [ "$HAVE_SD" = 0 ]; then
   # No user service manager available: start with the desktop session instead.
   mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
   cat > "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/air-alert-overlay.desktop" <<AUTO
