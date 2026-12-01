@@ -31,7 +31,7 @@ except ImportError:  # --preview works without it
 RELAY_URL = "https://air-alert.bunnyleos.online"       # your CapRover relay, e.g. "https://air-alert.yourdomain.com"
 UPDATE_REPO = "FunnyLeos/air-alert"     # your GitHub repo, e.g. "yourname/air-alert" (releases there are the updates)
 # ---------------------------------------------------------------------------------------------
-__version__ = "1.1.0"                   # bump this when you publish a release (must equal the release tag)
+__version__ = "1.1.1"                   # bump this when you publish a release (must equal the release tag)
 
 APP_KEY = "airalert.frameoverlay"
 SELF = os.path.abspath(__file__)
@@ -53,7 +53,7 @@ DEFAULTS = {
     "nearby": ["Київська область"],     # regions shown in the "also:" footer
     "poll_seconds": 20,
     "enabled": True,
-    "show_when_calm": False,            # keep a small green badge when all clear
+    "show_when_calm": False,            # keep a small status badge on screen all the time
     "warning_s": 1.0,                   # how long each warning pop-up stays visible (dashboard selector, 0.2 s steps)
     "sound": True,
     "corner": "top-right",
@@ -450,7 +450,7 @@ class Menu:
         self._btn(d, (400, 400, 480, 470), "-", "size-")
         d.text((570, 435), "%d cm" % round(c["width_m"] * 100), font=font(34), fill=WHITE, anchor="mm")
         self._btn(d, (660, 400, 740, 470), "+", "size+")
-        self._choice(d, 490, "Badge when calm", "Shown" if c["show_when_calm"] else "Hidden", "calm",
+        self._choice(d, 490, "Always-on badge", "Shown" if c["show_when_calm"] else "Hidden", "calm",
                      self.ON if c["show_when_calm"] else None)
         d.text((60, 625), "Warning shows for", font=font(32), fill=GREY, anchor="lm")
         self._btn(d, (400, 590, 480, 660), "-", "warn-")
@@ -560,8 +560,8 @@ def run():
                     play("clear")
             last = v["level"]
         full = now < banner_until
-        # NO DATA is a pop-up like the others (it vanishes after the chosen time); an ongoing alert keeps its small badge.
-        visible = bool(c["enabled"]) and (v["level"] >= 1 or full or c["show_when_calm"])
+        # Every warning (incl. NO DATA and active alerts) vanishes after the chosen time; the optional badge stays.
+        visible = bool(c["enabled"]) and (full or c["show_when_calm"])
         if visible:
             key = (tuple(v.values()), full, c["width_m"])
             if key != hud_key:
