@@ -31,7 +31,7 @@ except ImportError:  # --preview works without it
 RELAY_URL = "https://air-alert.bunnyleos.online"       # your CapRover relay, e.g. "https://air-alert.yourdomain.com"
 UPDATE_REPO = "FunnyLeos/air-alert"     # your GitHub repo, e.g. "yourname/air-alert" (releases there are the updates)
 # ---------------------------------------------------------------------------------------------
-__version__ = "1.0.0"                   # bump this when you publish a release (must equal the release tag)
+__version__ = "1.1.0"                   # bump this when you publish a release (must equal the release tag)
 
 APP_KEY = "airalert.frameoverlay"
 SELF = os.path.abspath(__file__)
@@ -54,7 +54,7 @@ DEFAULTS = {
     "poll_seconds": 20,
     "enabled": True,
     "show_when_calm": False,            # keep a small green badge when all clear
-    "banner_seconds": 15,               # big card duration after every change
+    "warning_s": 1.0,                   # how long each warning pop-up stays visible (dashboard selector, 0.2 s steps)
     "sound": True,
     "corner": "top-right",
     "width_m": 0.26,
@@ -416,7 +416,7 @@ class Hud:
 
 class Menu:
     """The "Air Alert" tab in the SteamVR dashboard."""
-    W, H = 800, 890
+    W, H = 800, 980
     BTN, ON, OFF = (24, 47, 103), (24, 157, 255), (120, 30, 40)
 
     def __init__(self):
@@ -452,15 +452,19 @@ class Menu:
         self._btn(d, (660, 400, 740, 470), "+", "size+")
         self._choice(d, 490, "Badge when calm", "Shown" if c["show_when_calm"] else "Hidden", "calm",
                      self.ON if c["show_when_calm"] else None)
-        self._choice(d, 580, "Sound", "On" if c["sound"] else "Off", "sound", self.ON if c["sound"] else None)
-        self._btn(d, (60, 680, 380, 750), "ON" if c["enabled"] else "OFF", "toggle",
+        d.text((60, 625), "Warning shows for", font=font(32), fill=GREY, anchor="lm")
+        self._btn(d, (400, 590, 480, 660), "-", "warn-")
+        d.text((570, 625), "%.1f s" % c["warning_s"], font=font(34), fill=WHITE, anchor="mm")
+        self._btn(d, (660, 590, 740, 660), "+", "warn+")
+        self._choice(d, 680, "Sound", "On" if c["sound"] else "Off", "sound", self.ON if c["sound"] else None)
+        self._btn(d, (60, 780, 380, 850), "ON" if c["enabled"] else "OFF", "toggle",
                   self.ON if c["enabled"] else self.OFF)
-        self._btn(d, (420, 680, 740, 750), "Test alert", "test")
+        self._btn(d, (420, 780, 740, 850), "Test alert", "test")
         if S.update_ver:
-            self._btn(d, (60, 770, 740, 840), "Install update v%s" % S.update_ver, "update", (230, 130, 30))
+            self._btn(d, (60, 870, 740, 940), "Install update v%s" % S.update_ver, "update", (230, 130, 30))
         else:
-            self._btn(d, (60, 770, 740, 840), "Check for updates", "update", (40, 44, 56), font(30))
-        d.text((400, 868), status or "v%s" % __version__, font=font(24), fill=(255, 210, 60) if status else GREY,
+            self._btn(d, (60, 870, 740, 940), "Check for updates", "update", (40, 44, 56), font(30))
+        d.text((400, 962), status or "v%s" % __version__, font=font(24), fill=(255, 210, 60) if status else GREY,
                anchor="mm")
         return im
 
@@ -480,6 +484,8 @@ def handle(act):
         c["corner"] = CORNERS[(CORNERS.index(c["corner"]) + 1) % len(CORNERS)]
     elif act in ("size-", "size+"):
         c["width_m"] = round(max(0.12, min(0.48, c["width_m"] + (0.03 if act == "size+" else -0.03))), 2)
+    elif act in ("warn-", "warn+"):
+        c["warning_s"] = round(max(0.2, min(30.0, float(c["warning_s"]) + (0.2 if act == "warn+" else -0.2))), 1)
     elif act == "calm":
         c["show_when_calm"] = not c["show_when_calm"]
     elif act == "sound":
@@ -545,8 +551,8 @@ def run():
         v = evaluate()
         c = S.cfg
         if v["level"] != last:
-            if last != -2 and not (last == -1 and v["level"] == 0):
-                banner_until = now + int(c["banner_seconds"])
+            if not (last == -2 and v["level"] == 0) and not (last == -1 and v["level"] == 0):
+                banner_until = now + float(c["warning_s"])
             if c["sound"]:
                 if v["level"] >= 1 and v["level"] > last:
                     play("red" if v["level"] == 2 else "yellow")
@@ -554,7 +560,8 @@ def run():
                     play("clear")
             last = v["level"]
         full = now < banner_until
-        visible = bool(c["enabled"]) and (v["level"] != 0 or full or c["show_when_calm"])
+        # NO DATA is a pop-up like the others (it vanishes after the chosen time); an ongoing alert keeps its small badge.
+        visible = bool(c["enabled"]) and (v["level"] >= 1 or full or c["show_when_calm"])
         if visible:
             key = (tuple(v.values()), full, c["width_m"])
             if key != hud_key:
@@ -564,12 +571,12 @@ def run():
 
         shown = S.ustatus or status
         mkey = (tuple(v.values()), shown, S.update_ver, c["home_oblast"], c["corner"], c["width_m"],
-                c["show_when_calm"], c["sound"], c["enabled"])
+                c["show_when_calm"], c["sound"], c["enabled"], c["warning_s"])
         if mkey != menu_key:
             im = menu.render(v, c, shown)
             ov.setOverlayRaw(mh, to_texture(im), im.width, im.height, 4)
             menu_key = mkey
-        time.sleep(0.25)
+        time.sleep(0.1)
 
 
 # ------------------------------------------------------------------ settings page (headset browser: http://localhost:8765)
