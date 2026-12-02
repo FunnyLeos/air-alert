@@ -41,7 +41,7 @@ except ImportError:  # --preview works without it
 RELAY_URL = "https://air-alert.bunnyleos.online"       # your CapRover relay, e.g. "https://air-alert.yourdomain.com"
 UPDATE_REPO = "FunnyLeos/air-alert"     # your GitHub repo, e.g. "yourname/air-alert" (releases there are the updates)
 # ---------------------------------------------------------------------------------------------
-__version__ = "1.3.1"                   # bump this when you publish a release (must equal the release tag)
+__version__ = "1.4.0"                   # bump this when you publish a release (must equal the release tag)
 
 APP_KEY = "airalert.frameoverlay"
 SELF = os.path.abspath(__file__)
@@ -466,6 +466,8 @@ class Menu:
         self.buttons = []
         im = Image.new("RGBA", (self.W, self.H), (0, 0, 0, 255))
         d = ImageDraw.Draw(im)
+        if getattr(S, "dd", False):
+            return self.render_list(d, im, c)
         name, col = LEVELS[v["level"]]
         d.text((400, 44), "Air Alert Overlay", font=font(48, True), fill=WHITE, anchor="mm")
         d.rounded_rectangle((60, 90, 740, 200), 18, fill=col)
@@ -473,9 +475,9 @@ class Menu:
         line = " · ".join(s for s in (v["where"], v["sub"]) if s)
         d.text((400, 174), line, font=fit(line, 28, False, 640), fill=ink(v["level"]), anchor="mm")
         region = c["home_oblast"]
-        self._btn(d, (60, 220, 140, 290), "-", "region-")
-        self._btn(d, (660, 220, 740, 290), "+", "region+")
-        d.text((400, 255), region, font=fit(region, 34, True, 480), fill=WHITE, anchor="mm")
+        self._btn(d, (60, 220, 740, 290), "", "dd")                      # dropdown: opens the region list
+        d.text((90, 255), region, font=fit(region, 34, True, 560), fill=WHITE, anchor="lm")
+        d.polygon([(690, 245), (718, 245), (704, 266)], fill=WHITE)      # the little arrow
         self._choice(d, 310, "Position", c["corner"].replace("-", " ").capitalize(), "corner")
         d.text((60, 435), "Size", font=font(32), fill=GREY, anchor="lm")
         self._btn(d, (400, 400, 480, 470), "-", "size-")
@@ -499,6 +501,20 @@ class Menu:
                anchor="mm")
         return im
 
+    def render_list(self, d, im, c):
+        """The dropdown's list: every region as a button, two columns."""
+        d.text((400, 48), "Choose your region", font=font(44, True), fill=WHITE, anchor="mm")
+        half = (len(OBLASTS) + 1) // 2
+        for i, name in enumerate(OBLASTS):
+            col, row = divmod(i, half)
+            x0 = 40 + col * 370
+            y0 = 100 + row * 54
+            on = name == c["home_oblast"]
+            self._btn(d, (x0, y0, x0 + 350, y0 + 50), "", "pick:%d" % i, self.ON if on else None)
+            d.text((x0 + 175, y0 + 25), name, font=fit(name, 24, on, 330), fill=WHITE, anchor="mm")
+        self._btn(d, (40, 880, 760, 950), "Cancel", "dd-close", (40, 44, 56))
+        return im
+
     def hit(self, x, y):
         for x0, y0, x1, y1, a in self.buttons:
             if x0 <= x <= x1 and y0 <= y <= y1:
@@ -507,10 +523,16 @@ class Menu:
 
 def handle(act):
     c = S.cfg
-    if act in ("region-", "region+"):
-        i = (OBLASTS.index(c["home_oblast"]) if c["home_oblast"] in OBLASTS else 0) + (1 if act == "region+" else -1)
-        r = OBLASTS[i % len(OBLASTS)]
+    if act == "dd":
+        S.dd = True
+        return ""
+    elif act == "dd-close":
+        S.dd = False
+        return ""
+    elif act.startswith("pick:"):
+        r = OBLASTS[int(act[5:]) % len(OBLASTS)]
         c.update(home_oblast=r, home_titles=[r] if r.startswith("м.") else [], nearby=NEARBY.get(r, []))
+        S.dd = False
     elif act == "corner":
         c["corner"] = CORNERS[(CORNERS.index(c["corner"]) + 1) % len(CORNERS)]
     elif act in ("size-", "size+"):
@@ -623,7 +645,7 @@ def run():
         hud.show(visible)
 
         shown = S.ustatus or status
-        mkey = (tuple(v.values()), shown, S.update_ver, c["home_oblast"], c["corner"], c["width_m"],
+        mkey = (tuple(v.values()), shown, S.update_ver, getattr(S, "dd", False), c["home_oblast"], c["corner"], c["width_m"],
                 c["show_when_calm"], c["sound"], c["enabled"], c["warning_s"])
         if mkey != menu_key:
             im = menu.render(v, c, shown)
