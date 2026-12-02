@@ -14,10 +14,16 @@ Unofficial - always follow official alerts and sirens.
 """
 import argparse, ctypes, glob, html, json, math, os, re, shutil, signal, struct, subprocess
 import sys, threading, time, wave
+IS_WIN = os.name == "nt"
 try:
-    import fcntl
-except ImportError:  # not on Linux (preview on other systems)
+    import fcntl          # Linux
+except ImportError:
     fcntl = None
+try:
+    import msvcrt         # Windows
+    import winsound
+except ImportError:
+    msvcrt = winsound = None
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -35,15 +41,18 @@ except ImportError:  # --preview works without it
 RELAY_URL = "https://air-alert.bunnyleos.online"       # your CapRover relay, e.g. "https://air-alert.yourdomain.com"
 UPDATE_REPO = "FunnyLeos/air-alert"     # your GitHub repo, e.g. "yourname/air-alert" (releases there are the updates)
 # ---------------------------------------------------------------------------------------------
-__version__ = "1.2.1"                   # bump this when you publish a release (must equal the release tag)
+__version__ = "1.3.0"                   # bump this when you publish a release (must equal the release tag)
 
 APP_KEY = "airalert.frameoverlay"
 SELF = os.path.abspath(__file__)
 DIR = os.path.dirname(SELF)
-CONF_DIR =os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "air-alert-overlay")
+if IS_WIN:
+    CONF_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "AirAlertOverlay")
+else:
+    CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "air-alert-overlay")
 CFG_PATH = os.path.join(CONF_DIR, "config.json")
 MARKER = os.path.join(CONF_DIR, "pending_update")   # exists while a fresh update is still on probation
-CACHE_DIR = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "air-alert-overlay")
+CACHE_DIR = os.path.join(os.environ.get("TEMP", "C:\\Windows\\Temp") if IS_WIN else os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "air-alert-overlay")
 API = "https://api.alerts.in.ua/v1/alerts/active.json"
 CORNERS = ["top-left", "top-right", "bottom-left", "bottom-right"]
 
@@ -88,7 +97,10 @@ LEVELS = {-1: ("NO DATA", (120, 120, 125)), 0: ("ALL CLEAR", (46, 170, 70)),
 
 
 def log(*a):
-    print(*a, flush=True)
+    try:
+        print(*a, flush=True)
+    except Exception:
+        pass
 
 
 # ------------------------------------------------------------------ config / state
@@ -204,10 +216,18 @@ def update(apply):
     except Exception as e:
         return "Update failed: %s" % str(e)[:60], None
 
+def respawn():
+    """Windows has no service manager: start the new copy ourselves (it waits for our lock, then takes over)."""
+    if IS_WIN:
+        exe = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+        subprocess.Popen([exe if os.path.exists(exe) else sys.executable, SELF] + sys.argv[1:],
+                         creationflags=0x08000000 | 0x00000008, close_fds=True)   # no window, detached
+
 def restart_soon():
-    """Exit so systemd (Restart=always) starts the new version."""
+    """Exit so the service manager (Linux: systemd Restart=always) or respawn() starts the new version."""
     def bye():
         time.sleep(2.5)
+        respawn()
         os._exit(0)
     threading.Thread(target=bye, daemon=True).start()
 
@@ -241,6 +261,9 @@ def rollback_guard():
         log("updated version keeps failing - rolling back")
         os.replace(SELF + ".bak", SELF)
         os.remove(MARKER)
+        if IS_WIN:
+            respawn()
+            os._exit(0)
         os.execv(sys.executable, [sys.executable, SELF] + sys.argv[1:])
         return
     with open(MARKER, "w") as fh:
@@ -310,8 +333,9 @@ def evaluate():
 # ------------------------------------------------------------------ rendering
 @lru_cache(maxsize=None)
 def font(size, bold=False):
-    names = ["DejaVuSans-Bold.ttf", "NotoSans-Bold.ttf"] if bold else ["DejaVuSans.ttf", "NotoSans-Regular.ttf"]
-    dirs = [DIR, "/usr/share/fonts/TTF", "/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/dejavu",
+    names = (["DejaVuSans-Bold.ttf", "NotoSans-Bold.ttf", "segoeuib.ttf", "arialbd.ttf"] if bold
+             else ["DejaVuSans.ttf", "NotoSans-Regular.ttf", "segoeui.ttf", "arial.ttf"])
+    dirs = [DIR, os.path.join(os.environ.get("WINDIR", "C:\\Windows"), "Fonts"), "/usr/share/fonts/TTF", "/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/dejavu",
             "/usr/share/fonts/noto", "/usr/share/fonts/truetype/noto"]
     for d in dirs:
         for n in names:
@@ -383,6 +407,9 @@ def play(kind):
             path = os.path.join(CACHE_DIR, kind + ".wav")
             if not os.path.exists(path):
                 make_wav(path, TONES[kind])
+            if winsound:
+                winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_NODEFAULT)
+                return
             for p in ("pw-play", "paplay", "aplay"):
                 if shutil.which(p):
                     subprocess.run([p, path], timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -513,8 +540,30 @@ def steamvr_running():
     openvr.shutdown()
     return True
 
+def register_autostart():
+    """Windows: tell SteamVR to launch this app by itself whenever SteamVR starts (no console window)."""
+    try:
+        os.makedirs(CONF_DIR, exist_ok=True)
+        exe = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+        manifest = {"source": "builtin", "applications": [{
+            "app_key": "airalert.launcher", "launch_type": "binary", "is_dashboard_overlay": True,
+            "binary_path_windows": exe if os.path.exists(exe) else sys.executable,
+            "arguments": '"%s"' % SELF, "working_directory": DIR,
+            "strings": {"en_us": {"name": "Air Alert Overlay", "description": "Ukraine air raid alerts"}}}]}
+        path = os.path.join(CONF_DIR, "airalert.vrmanifest")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(manifest, f, indent=2)
+        apps = openvr.VRApplications()
+        apps.addApplicationManifest(path)
+        apps.setApplicationAutoLaunch("airalert.launcher", True)
+        log("Registered with SteamVR to start automatically")
+    except Exception as e:
+        log("could not register SteamVR autostart:", e)
+
 def run():
     vr = openvr.init(openvr.VRApplication_Overlay)
+    if IS_WIN:
+        register_autostart()
     ov = openvr.VROverlay()
     hud, menu = Hud(ov), Menu()
     mh, th = ov.createDashboardOverlay(APP_KEY + ".dashboard", "Air Alert")
@@ -700,10 +749,24 @@ def main():
     if openvr is None:
         sys.exit("pyopenvr is not installed - run install.sh")
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    if fcntl:  # only one copy at a time (SteamVR autostart and the background service may both start us): wait for our turn
+    if IS_WIN and sys.stdout is None:  # pythonw has no console: keep a small log file instead
+        os.makedirs(CONF_DIR, exist_ok=True)
+        lp = os.path.join(CONF_DIR, "log.txt")
+        if os.path.exists(lp) and os.path.getsize(lp) > 200000:
+            os.replace(lp, lp + ".old")
+        sys.stdout = sys.stderr = open(lp, "a", encoding="utf-8", buffering=1)
+    if fcntl or msvcrt:  # only one copy at a time (autostart + manual start / update respawn): wait for our turn
         os.makedirs(CONF_DIR, exist_ok=True)
         S.lock = open(os.path.join(CONF_DIR, "lock"), "w")
-        fcntl.flock(S.lock, fcntl.LOCK_EX)
+        if fcntl:
+            fcntl.flock(S.lock, fcntl.LOCK_EX)
+        else:
+            while True:
+                try:
+                    msvcrt.locking(S.lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(1)
     rollback_guard()
     try:
         srv = HTTPServer(("127.0.0.1", int(S.cfg["web_port"])), Web)
