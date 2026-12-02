@@ -14,6 +14,10 @@ Unofficial - always follow official alerts and sirens.
 """
 import argparse, ctypes, glob, html, json, math, os, re, shutil, signal, struct, subprocess
 import sys, threading, time, wave
+try:
+    import fcntl
+except ImportError:  # not on Linux (preview on other systems)
+    fcntl = None
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -31,7 +35,7 @@ except ImportError:  # --preview works without it
 RELAY_URL = "https://air-alert.bunnyleos.online"       # your CapRover relay, e.g. "https://air-alert.yourdomain.com"
 UPDATE_REPO = "FunnyLeos/air-alert"     # your GitHub repo, e.g. "yourname/air-alert" (releases there are the updates)
 # ---------------------------------------------------------------------------------------------
-__version__ = "1.1.1"                   # bump this when you publish a release (must equal the release tag)
+__version__ = "1.2.0"                   # bump this when you publish a release (must equal the release tag)
 
 APP_KEY = "airalert.frameoverlay"
 SELF = os.path.abspath(__file__)
@@ -509,8 +513,27 @@ def steamvr_running():
     openvr.shutdown()
     return True
 
+def register_autostart():
+    """Tell SteamVR to launch this app by itself every time SteamVR starts (the same way SteamVR apps autostart)."""
+    try:
+        os.makedirs(CONF_DIR, exist_ok=True)
+        path = os.path.join(CONF_DIR, "airalert.vrmanifest")
+        manifest = {"source": "builtin", "applications": [{
+            "app_key": "airalert.launcher", "launch_type": "binary", "is_dashboard_overlay": True,
+            "binary_path_linux": sys.executable, "arguments": SELF, "working_directory": DIR,
+            "strings": {"en_us": {"name": "Air Alert Overlay", "description": "Ukraine air raid alerts"}}}]}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(manifest, f, indent=2)
+        apps = openvr.VRApplications()
+        apps.addApplicationManifest(path)
+        apps.setApplicationAutoLaunch("airalert.launcher", True)
+        log("Registered with SteamVR to start automatically")
+    except Exception as e:
+        log("could not register SteamVR autostart:", e)
+
 def run():
     vr = openvr.init(openvr.VRApplication_Overlay)
+    register_autostart()
     ov = openvr.VROverlay()
     hud, menu = Hud(ov), Menu()
     mh, th = ov.createDashboardOverlay(APP_KEY + ".dashboard", "Air Alert")
@@ -696,6 +719,10 @@ def main():
     if openvr is None:
         sys.exit("pyopenvr is not installed - run install.sh")
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    if fcntl:  # only one copy at a time (SteamVR autostart and the background service may both start us): wait for our turn
+        os.makedirs(CONF_DIR, exist_ok=True)
+        S.lock = open(os.path.join(CONF_DIR, "lock"), "w")
+        fcntl.flock(S.lock, fcntl.LOCK_EX)
     rollback_guard()
     try:
         srv = HTTPServer(("127.0.0.1", int(S.cfg["web_port"])), Web)

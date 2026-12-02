@@ -49,6 +49,9 @@ chmod 755 "$INSTALL_DIR/run.sh"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
 
+# Let the user service start at boot even without a login session (harmless if not permitted).
+loginctl enable-linger "$USER" 2>/dev/null || true
+
 # Clean up anything from an earlier install first.
 pkill -f "$INSTALL_DIR/run.sh" 2>/dev/null || true
 rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/air-alert-overlay.desktop"
@@ -96,4 +99,5 @@ AUTO
 fi
 
 echo
-echo "Done! Put on the headset, open the SteamVR dashboard and pick the 'Air Alert' tab to choose your city."
+echo "Done! Start SteamVR once: the app registers itself there, and from then on SteamVR launches it every time."
+echo "Then open the SteamVR dashboard and pick the 'Air Alert' tab to choose your city."
