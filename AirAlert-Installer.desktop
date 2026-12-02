@@ -1,7 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Install Air Alert
-Comment=Installs the Air Alert overlay for SteamVR
+Comment=Installs the Air Alert overlay for SteamVR - by bunnyleos
+X-Author=bunnyleos
 Icon=dialog-warning
 Terminal=true
 # Maintainer: replace FunnyLeos/air-alert below (once, on github.com).

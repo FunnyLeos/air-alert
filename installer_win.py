@@ -79,11 +79,16 @@ def main():
     import tkinter as tk
     from tkinter import ttk
     root = tk.Tk()
-    root.title("Air Alert Setup")
-    root.geometry("440x170")
+    root.title("Air Alert Setup - bunnyleos")
+    try:
+        root.iconbitmap(os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "icon.ico"))
+    except Exception:
+        pass
+    root.geometry("440x190")
     root.resizable(False, False)
     msg = tk.StringVar(value="Starting...")
-    tk.Label(root, text="Air Alert Overlay", font=("Segoe UI", 14, "bold")).pack(pady=(14, 4))
+    tk.Label(root, text="Air Alert Overlay", font=("Segoe UI", 14, "bold")).pack(pady=(14, 0))
+    tk.Label(root, text="by bunnyleos", font=("Segoe UI", 9), fg="#777777").pack()
     tk.Label(root, textvariable=msg, wraplength=400, justify="center", font=("Segoe UI", 10)).pack(pady=4, expand=True)
     bar = ttk.Progressbar(root, mode="indeterminate", length=380)
     bar.pack(pady=(0, 6)); bar.start(12)
