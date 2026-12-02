@@ -45,26 +45,22 @@ while true; do "$LIBS/bin/python" "$INSTALL_DIR/alert_overlay.py"; sleep 5; done
 RUN
 chmod 755 "$INSTALL_DIR/run.sh"
 
-# Started from a double-click there may be no user-session variables; point at the standard locations.
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+# Talk to the real user service manager (a Konsole/desktop shell points at a nested one that does not run our units).
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 
-# Let the user service start at boot even without a login session (harmless if not permitted).
-loginctl enable-linger "$USER" 2>/dev/null || true
-
-# Clean up anything from an earlier install first.
+# Clean up anything from an earlier install first (old launcher loop and its app copy).
 pkill -f "$INSTALL_DIR/run.sh" 2>/dev/null || true
-rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/air-alert-overlay.desktop"
+pkill -f "$INSTALL_DIR/alert_overlay.py" 2>/dev/null || true
+rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/air-alert-overlay.desktop" "$INSTALL_DIR/run.sh"
 
-if systemctl --user daemon-reload 2>/dev/null; then
-  HAVE_SD=1
-else
-  HAVE_SD=0
-fi
-if [ "$HAVE_SD" = 1 ]; then
-  cat > "$UNIT_DIR/air-alert-overlay.service" <<UNIT
+# Same wiring as the other Frame add-ons (e.g. frameeyeosc): a user service tied to steamvr.service,
+# so it starts and stops together with SteamVR, with or without desktop mode.
+cat > "$UNIT_DIR/air-alert-overlay.service" <<UNIT
 [Unit]
 Description=Air Alert Overlay (SteamVR overlay)
+After=steamvr.service
+PartOf=steamvr.service
 StartLimitIntervalSec=300
 StartLimitBurst=5
 
@@ -74,30 +70,18 @@ Restart=always
 RestartSec=5
 
 [Install]
-WantedBy=default.target
+WantedBy=steamvr.service
 UNIT
-  if systemctl --user daemon-reload 2>/dev/null \
-     && systemctl --user enable air-alert-overlay.service 2>/dev/null \
-     && systemctl --user restart air-alert-overlay.service 2>/dev/null; then
-    echo "(autostart: system service)"
-  else
-    HAVE_SD=0
-  fi
-fi
-if [ "$HAVE_SD" = 0 ]; then
-  # No user service manager available: start with the desktop session instead.
-  mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
-  cat > "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/air-alert-overlay.desktop" <<AUTO
-[Desktop Entry]
-Type=Application
-Name=Air Alert Overlay
-Exec=$INSTALL_DIR/run.sh
-X-KDE-autostart-after=panel
-AUTO
-  nohup setsid "$INSTALL_DIR/run.sh" >/dev/null 2>&1 &
-  echo "(autostart: desktop login entry)"
+systemctl --user daemon-reload
+systemctl --user enable air-alert-overlay.service || true
+# make sure the link exists even if enable could not create it
+mkdir -p "$UNIT_DIR/steamvr.service.wants"
+ln -sf "$UNIT_DIR/air-alert-overlay.service" "$UNIT_DIR/steamvr.service.wants/air-alert-overlay.service"
+systemctl --user daemon-reload
+# start it now if SteamVR is already running; otherwise it starts with SteamVR
+if systemctl --user is-active --quiet steamvr.service; then
+  systemctl --user restart air-alert-overlay.service || true
 fi
 
 echo
-echo "Done! Start SteamVR once: the app registers itself there, and from then on SteamVR launches it every time."
-echo "Then open the SteamVR dashboard and pick the 'Air Alert' tab to choose your city."
+echo "Done! It now starts together with SteamVR. Open the SteamVR dashboard and pick the 'Air Alert' tab to choose your city."

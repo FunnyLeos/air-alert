@@ -35,7 +35,7 @@ except ImportError:  # --preview works without it
 RELAY_URL = "https://air-alert.bunnyleos.online"       # your CapRover relay, e.g. "https://air-alert.yourdomain.com"
 UPDATE_REPO = "FunnyLeos/air-alert"     # your GitHub repo, e.g. "yourname/air-alert" (releases there are the updates)
 # ---------------------------------------------------------------------------------------------
-__version__ = "1.2.0"                   # bump this when you publish a release (must equal the release tag)
+__version__ = "1.2.1"                   # bump this when you publish a release (must equal the release tag)
 
 APP_KEY = "airalert.frameoverlay"
 SELF = os.path.abspath(__file__)
@@ -513,27 +513,8 @@ def steamvr_running():
     openvr.shutdown()
     return True
 
-def register_autostart():
-    """Tell SteamVR to launch this app by itself every time SteamVR starts (the same way SteamVR apps autostart)."""
-    try:
-        os.makedirs(CONF_DIR, exist_ok=True)
-        path = os.path.join(CONF_DIR, "airalert.vrmanifest")
-        manifest = {"source": "builtin", "applications": [{
-            "app_key": "airalert.launcher", "launch_type": "binary", "is_dashboard_overlay": True,
-            "binary_path_linux": sys.executable, "arguments": SELF, "working_directory": DIR,
-            "strings": {"en_us": {"name": "Air Alert Overlay", "description": "Ukraine air raid alerts"}}}]}
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(manifest, f, indent=2)
-        apps = openvr.VRApplications()
-        apps.addApplicationManifest(path)
-        apps.setApplicationAutoLaunch("airalert.launcher", True)
-        log("Registered with SteamVR to start automatically")
-    except Exception as e:
-        log("could not register SteamVR autostart:", e)
-
 def run():
     vr = openvr.init(openvr.VRApplication_Overlay)
-    register_autostart()
     ov = openvr.VROverlay()
     hud, menu = Hud(ov), Menu()
     mh, th = ov.createDashboardOverlay(APP_KEY + ".dashboard", "Air Alert")
