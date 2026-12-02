@@ -19,7 +19,9 @@ Unofficial - always follow official alerts and sirens.
 ## Install (Steam Frame)
 
 Download **AirAlert-Installer.desktop** from the [latest release](../../releases/latest), double-click it, wait for "Done",
-then pick your city in the SteamVR dashboard's **Air Alert** tab. No commands needed.
+then pick your city in the SteamVR dashboard's **Air Alert** tab.
+
+Sometimes it opens as a txt file, in this case, open Properties->Permissions->Allow executing file as program. Press OK and double-click the file to start installation
 
 ## Repo layout
 
