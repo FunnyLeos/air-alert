@@ -1,0 +1,37 @@
+# When you publish a release, this builds the installers and attaches them to that release:
+#   AirAlert-Setup.exe          (Windows, built here, icon + "bunnyleos" file properties)
+#   AirAlert-Installer.desktop  (Steam Frame)
+name: Build installers
+on:
+  release:
+    types: [published]
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyinstaller
+      - run: >
+          pyinstaller --onefile --windowed --name AirAlert-Setup
+          --icon assets/icon.ico --version-file assets/version_info.txt
+          --add-data "assets/icon.ico;." installer_win.py
+      - name: Attach to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/AirAlert-Setup.exe --clobber
+  frame:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Attach the Steam Frame installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          chmod +x AirAlert-Installer.desktop
+          gh release upload "${{ github.event.release.tag_name }}" AirAlert-Installer.desktop --clobber
