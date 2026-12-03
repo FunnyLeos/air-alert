@@ -14,6 +14,16 @@ Unofficial - always follow official alerts and sirens.
 """
 import argparse, ctypes, glob, html, json, math, os, re, shutil, signal, struct, subprocess
 import sys, threading, time, wave
+IS_WIN = os.name == "nt"
+try:
+    import fcntl          # Linux
+except ImportError:
+    fcntl = None
+try:
+    import msvcrt         # Windows
+    import winsound
+except ImportError:
+    msvcrt = winsound = None
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -31,15 +41,18 @@ except ImportError:  # --preview works without it
 RELAY_URL = "https://air-alert.bunnyleos.online"       # your CapRover relay, e.g. "https://air-alert.yourdomain.com"
 UPDATE_REPO = "FunnyLeos/air-alert"     # your GitHub repo, e.g. "yourname/air-alert" (releases there are the updates)
 # ---------------------------------------------------------------------------------------------
-__version__ = "1.0.0"                   # bump this when you publish a release (must equal the release tag)
+__version__ = "1.5.0"                   # bump this when you publish a release (must equal the release tag)
 
 APP_KEY = "airalert.frameoverlay"
 SELF = os.path.abspath(__file__)
 DIR = os.path.dirname(SELF)
-CONF_DIR =os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "air-alert-overlay")
+if IS_WIN:
+    CONF_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "AirAlertOverlay")
+else:
+    CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "air-alert-overlay")
 CFG_PATH = os.path.join(CONF_DIR, "config.json")
 MARKER = os.path.join(CONF_DIR, "pending_update")   # exists while a fresh update is still on probation
-CACHE_DIR = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "air-alert-overlay")
+CACHE_DIR = os.path.join(os.environ.get("TEMP", "C:\\Windows\\Temp") if IS_WIN else os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "air-alert-overlay")
 API = "https://api.alerts.in.ua/v1/alerts/active.json"
 CORNERS = ["top-left", "top-right", "bottom-left", "bottom-right"]
 
@@ -49,12 +62,13 @@ DEFAULTS = {
     "update_repo": "",                  # GitHub repo (owner/name) whose releases are the updates; set by install.sh
     "token": "",                        # own alerts.in.ua token (only used when server_url is empty)
     "home_oblast": "м. Київ",           # region (picked in the dashboard tab)
+    "home_area": None,                  # which part of the region: None/{"kind":"oblast"|"any"|"city"|"raion",...}
     "home_titles": ["м. Київ"],         # extra exact location names that count as "me" (city/raion/hromada)
     "nearby": ["Київська область"],     # regions shown in the "also:" footer
     "poll_seconds": 20,
     "enabled": True,
-    "show_when_calm": False,            # keep a small green badge when all clear
-    "banner_seconds": 15,               # big card duration after every change
+    "show_when_calm": False,            # keep a small status badge on screen all the time
+    "warning_s": 1.0,                   # how long each warning pop-up stays visible (dashboard selector, 0.2 s steps)
     "sound": True,
     "corner": "top-right",
     "width_m": 0.26,
@@ -68,6 +82,67 @@ OBLASTS = ["м. Київ", "Київська область", "Автономн�
     "Одеська область", "Полтавська область", "Рівненська область", "Сумська область",
     "Тернопільська область", "Харківська область", "Херсонська область", "Хмельницька область",
     "Черкаська область", "Чернівецька область", "Чернігівська область"]
+def _r(*names): return [n + " район" for n in names]
+# The 2020 raions (alerts.in.ua announces alerts per oblast, raion, hromada or city). Crimea/Sevastopol/Kyiv city: oblast level only.
+RAIONS = {
+ "Вінницька область": _r("Вінницький", "Жмеринський", "Могилів-Подільський", "Хмільницький", "Гайсинський", "Тульчинський"),
+ "Волинська область": _r("Луцький", "Ковельський", "Володимирський", "Камінь-Каширський"),
+ "Дніпропетровська область": _r("Дніпровський", "Криворізький", "Кам'янський", "Нікопольський", "Павлоградський", "Самарівський", "Синельниківський"),
+ "Донецька область": _r("Краматорський", "Бахмутський", "Покровський", "Волноваський", "Маріупольський", "Кальміуський", "Горлівський", "Донецький"),
+ "Житомирська область": _r("Житомирський", "Бердичівський", "Коростенський", "Звягельський"),
+ "Закарпатська область": _r("Ужгородський", "Мукачівський", "Хустський", "Берегівський", "Рахівський", "Тячівський"),
+ "Запорізька область": _r("Запорізький", "Мелітопольський", "Бердянський", "Пологівський", "Василівський"),
+ "Івано-Франківська область": _r("Івано-Франківський", "Калуський", "Коломийський", "Надвірнянський", "Косівський", "Верховинський"),
+ "Київська область": _r("Білоцерківський", "Броварський", "Бориспільський", "Фастівський", "Бучанський", "Обухівський", "Вишгородський"),
+ "Кіровоградська область": _r("Кропивницький", "Олександрійський", "Новоукраїнський", "Голованівський"),
+ "Луганська область": _r("Сєвєродонецький", "Щастинський", "Старобільський", "Сватівський", "Довжанський", "Алчевський", "Ровеньківський", "Луганський"),
+ "Львівська область": _r("Львівський", "Дрогобицький", "Шептицький", "Стрийський", "Самбірський", "Золочівський", "Яворівський"),
+ "Миколаївська область": _r("Миколаївський", "Первомайський", "Вознесенський", "Баштанський"),
+ "Одеська область": _r("Одеський", "Ізмаїльський", "Білгород-Дністровський", "Подільський", "Роздільнянський", "Болградський", "Березівський"),
+ "Полтавська область": _r("Полтавський", "Кременчуцький", "Лубенський", "Миргородський"),
+ "Рівненська область": _r("Рівненський", "Вараський", "Дубенський", "Сарненський"),
+ "Сумська область": _r("Сумський", "Конотопський", "Шосткинський", "Охтирський", "Роменський"),
+ "Тернопільська область": _r("Тернопільський", "Чортківський", "Кременецький"),
+ "Харківська область": _r("Харківський", "Чугуївський", "Куп'янський", "Ізюмський", "Лозівський", "Берестинський", "Богодухівський"),
+ "Херсонська область": _r("Херсонський", "Каховський", "Генічеський", "Скадовський", "Бериславський"),
+ "Хмельницька область": _r("Хмельницький", "Кам'янець-Подільський", "Шепетівський"),
+ "Черкаська область": _r("Черкаський", "Уманський", "Золотоніський", "Звенигородський"),
+ "Чернівецька область": _r("Чернівецький", "Дністровський", "Вижницький"),
+ "Чернігівська область": _r("Чернігівський", "Ніжинський", "Прилуцький", "Новгород-Сіверський", "Корюківський"),
+}
+# oblast -> (capital as titled on the alert map, the raion it belongs to)
+CAPITALS = {
+ "Вінницька область": ("м. Вінниця", "Вінницький район"), "Волинська область": ("м. Луцьк", "Луцький район"),
+ "Дніпропетровська область": ("м. Дніпро", "Дніпровський район"), "Житомирська область": ("м. Житомир", "Житомирський район"),
+ "Закарпатська область": ("м. Ужгород", "Ужгородський район"), "Запорізька область": ("м. Запоріжжя", "Запорізький район"),
+ "Івано-Франківська область": ("м. Івано-Франківськ", "Івано-Франківський район"),
+ "Кіровоградська область": ("м. Кропивницький", "Кропивницький район"), "Львівська область": ("м. Львів", "Львівський район"),
+ "Миколаївська область": ("м. Миколаїв", "Миколаївський район"), "Одеська область": ("м. Одеса", "Одеський район"),
+ "Полтавська область": ("м. Полтава", "Полтавський район"), "Рівненська область": ("м. Рівне", "Рівненський район"),
+ "Сумська область": ("м. Суми", "Сумський район"), "Тернопільська область": ("м. Тернопіль", "Тернопільський район"),
+ "Харківська область": ("м. Харків", "Харківський район"), "Херсонська область": ("м. Херсон", "Херсонський район"),
+ "Хмельницька область": ("м. Хмельницький", "Хмельницький район"), "Черкаська область": ("м. Черкаси", "Черкаський район"),
+ "Чернівецька область": ("м. Чернівці", "Чернівецький район"), "Чернігівська область": ("м. Чернігів", "Чернігівський район"),
+}
+
+def area_options(oblast):
+    """What the second dropdown offers for an oblast: [(label, home_area dict)], first = default."""
+    opts = [("Whole oblast (oblast-wide alerts)", {"kind": "oblast"})]
+    if oblast in RAIONS:
+        opts.append(("Anywhere in the oblast (any raion)", {"kind": "any"}))
+        if oblast in CAPITALS:
+            cap, rn = CAPITALS[oblast]
+            opts.append((cap + " (oblast capital)", {"kind": "city", "city": cap, "raion": rn}))
+        for r in RAIONS[oblast]:
+            opts.append((r, {"kind": "raion", "title": r}))
+    return opts
+
+def area_label(c):
+    for lab, a in area_options(c["home_oblast"]):
+        if a == (c.get("home_area") or {"kind": "oblast"}):
+            return lab
+    return area_options(c["home_oblast"])[0][0]
+
 NEARBY = {"м. Київ": ["Київська область"], "Київська область": ["м. Київ"]}
 
 THREATS = {"drones": "Drones", "ballistic_missiles": "Ballistic missiles", "cruise_missiles": "Cruise missiles",
@@ -84,7 +159,10 @@ LEVELS = {-1: ("NO DATA", (120, 120, 125)), 0: ("ALL CLEAR", (46, 170, 70)),
 
 
 def log(*a):
-    print(*a, flush=True)
+    try:
+        print(*a, flush=True)
+    except Exception:
+        pass
 
 
 # ------------------------------------------------------------------ config / state
@@ -200,10 +278,18 @@ def update(apply):
     except Exception as e:
         return "Update failed: %s" % str(e)[:60], None
 
+def respawn():
+    """Windows has no service manager: start the new copy ourselves (it waits for our lock, then takes over)."""
+    if IS_WIN:
+        exe = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+        subprocess.Popen([exe if os.path.exists(exe) else sys.executable, SELF] + sys.argv[1:],
+                         creationflags=0x08000000 | 0x00000008, close_fds=True)   # no window, detached
+
 def restart_soon():
-    """Exit so systemd (Restart=always) starts the new version."""
+    """Exit so the service manager (Linux: systemd Restart=always) or respawn() starts the new version."""
     def bye():
         time.sleep(2.5)
+        respawn()
         os._exit(0)
     threading.Thread(target=bye, daemon=True).start()
 
@@ -237,6 +323,9 @@ def rollback_guard():
         log("updated version keeps failing - rolling back")
         os.replace(SELF + ".bak", SELF)
         os.remove(MARKER)
+        if IS_WIN:
+            respawn()
+            os._exit(0)
         os.execv(sys.executable, [sys.executable, SELF] + sys.argv[1:])
         return
     with open(MARKER, "w") as fh:
@@ -254,7 +343,31 @@ def lvl_of(a):
     """yellow = drones, red = missiles/mass attack. No level reported -> red (alerts.in.ua's own rule)."""
     return 1 if a.get("alert_level") == "yellow" else 2
 
+def is_mine(a, ob, area):
+    """Does this alert concern the place the user picked? (alerts.in.ua reports per oblast, raion, hromada or city.)"""
+    if a.get("location_oblast") != ob:
+        return False
+    k = area.get("kind")
+    typ, t, r = a.get("location_type"), a.get("location_title") or "", a.get("location_raion") or ""
+    if k == "any":
+        return True
+    if k == "raion":
+        return t == area["title"] if typ == "raion" else r == area["title"]
+    if k == "city":
+        if t == area["city"] or (typ == "raion" and t == area["raion"]):
+            return True
+        stem = area["city"][3:].strip().lower()
+        stem = stem[:-2] if len(stem) > 5 else stem[:4]
+        tl = t.lower()
+        return typ in ("hromada", "city") and tl.startswith(stem) and ("міська" in tl or tl.startswith("м."))
+    return False
+
 def home_name(c):
+    a = c.get("home_area") or {}
+    if a.get("kind") == "raion":
+        return a["title"]
+    if a.get("kind") == "city":
+        return a["city"]
     return (c["home_titles"] or [c["home_oblast"]])[0]
 
 def since_text(started):
@@ -276,10 +389,11 @@ def evaluate():
     if now - S.ok_at > max(90, 4 * int(c["poll_seconds"])):
         return view(-1, S.error or "waiting for data")
     home, ob, near = set(c["home_titles"]), c["home_oblast"], set(c["nearby"])
+    area = c.get("home_area") or {"kind": "oblast"}
     mine, other = [], []
     for a in S.alerts:
         t, o = a.get("location_title"), a.get("location_oblast")
-        if t in home or (a.get("location_type") == "oblast" and t == ob):
+        if t in home or (a.get("location_type") == "oblast" and t == ob) or is_mine(a, ob, area):
             mine.append(a)
         elif o == ob or t in near or o in near:
             other.append(a)
@@ -306,8 +420,9 @@ def evaluate():
 # ------------------------------------------------------------------ rendering
 @lru_cache(maxsize=None)
 def font(size, bold=False):
-    names = ["DejaVuSans-Bold.ttf", "NotoSans-Bold.ttf"] if bold else ["DejaVuSans.ttf", "NotoSans-Regular.ttf"]
-    dirs = [DIR, "/usr/share/fonts/TTF", "/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/dejavu",
+    names = (["DejaVuSans-Bold.ttf", "NotoSans-Bold.ttf", "segoeuib.ttf", "arialbd.ttf"] if bold
+             else ["DejaVuSans.ttf", "NotoSans-Regular.ttf", "segoeui.ttf", "arial.ttf"])
+    dirs = [DIR, os.path.join(os.environ.get("WINDIR", "C:\\Windows"), "Fonts"), "/usr/share/fonts/TTF", "/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/dejavu",
             "/usr/share/fonts/noto", "/usr/share/fonts/truetype/noto"]
     for d in dirs:
         for n in names:
@@ -379,6 +494,9 @@ def play(kind):
             path = os.path.join(CACHE_DIR, kind + ".wav")
             if not os.path.exists(path):
                 make_wav(path, TONES[kind])
+            if winsound:
+                winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_NODEFAULT)
+                return
             for p in ("pw-play", "paplay", "aplay"):
                 if shutil.which(p):
                     subprocess.run([p, path], timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -416,7 +534,7 @@ class Hud:
 
 class Menu:
     """The "Air Alert" tab in the SteamVR dashboard."""
-    W, H = 800, 890
+    W, H = 800, 1060
     BTN, ON, OFF = (24, 47, 103), (24, 157, 255), (120, 30, 40)
 
     def __init__(self):
@@ -435,6 +553,10 @@ class Menu:
         self.buttons = []
         im = Image.new("RGBA", (self.W, self.H), (0, 0, 0, 255))
         d = ImageDraw.Draw(im)
+        if getattr(S, "dd", False) == "area":
+            return self.render_areas(d, im, c)
+        if getattr(S, "dd", False):
+            return self.render_list(d, im, c)
         name, col = LEVELS[v["level"]]
         d.text((400, 44), "Air Alert Overlay", font=font(48, True), fill=WHITE, anchor="mm")
         d.rounded_rectangle((60, 90, 740, 200), 18, fill=col)
@@ -442,26 +564,62 @@ class Menu:
         line = " · ".join(s for s in (v["where"], v["sub"]) if s)
         d.text((400, 174), line, font=fit(line, 28, False, 640), fill=ink(v["level"]), anchor="mm")
         region = c["home_oblast"]
-        self._btn(d, (60, 220, 140, 290), "-", "region-")
-        self._btn(d, (660, 220, 740, 290), "+", "region+")
-        d.text((400, 255), region, font=fit(region, 34, True, 480), fill=WHITE, anchor="mm")
-        self._choice(d, 310, "Position", c["corner"].replace("-", " ").capitalize(), "corner")
-        d.text((60, 435), "Size", font=font(32), fill=GREY, anchor="lm")
-        self._btn(d, (400, 400, 480, 470), "-", "size-")
-        d.text((570, 435), "%d cm" % round(c["width_m"] * 100), font=font(34), fill=WHITE, anchor="mm")
-        self._btn(d, (660, 400, 740, 470), "+", "size+")
-        self._choice(d, 490, "Badge when calm", "Shown" if c["show_when_calm"] else "Hidden", "calm",
+        self._btn(d, (60, 220, 740, 290), "", "dd")                      # dropdown: opens the region list
+        d.text((90, 255), region, font=fit(region, 34, True, 560), fill=WHITE, anchor="lm")
+        d.polygon([(690, 245), (718, 245), (704, 266)], fill=WHITE)      # the little arrow
+        more = len(area_options(region)) > 1
+        self._btn(d, (60, 300, 740, 370), "", "dd2" if more else "none", None if more else (40, 44, 56))
+        al = area_label(c)
+        d.text((90, 335), al, font=fit(al, 30, False, 580), fill=WHITE if more else GREY, anchor="lm")
+        if more:
+            d.polygon([(690, 325), (718, 325), (704, 346)], fill=WHITE)
+        self._choice(d, 390, "Position", c["corner"].replace("-", " ").capitalize(), "corner")
+        d.text((60, 515), "Size", font=font(32), fill=GREY, anchor="lm")
+        self._btn(d, (400, 480, 480, 550), "-", "size-")
+        d.text((570, 515), "%d cm" % round(c["width_m"] * 100), font=font(34), fill=WHITE, anchor="mm")
+        self._btn(d, (660, 480, 740, 550), "+", "size+")
+        self._choice(d, 570, "Always-on badge", "Shown" if c["show_when_calm"] else "Hidden", "calm",
                      self.ON if c["show_when_calm"] else None)
-        self._choice(d, 580, "Sound", "On" if c["sound"] else "Off", "sound", self.ON if c["sound"] else None)
-        self._btn(d, (60, 680, 380, 750), "ON" if c["enabled"] else "OFF", "toggle",
+        d.text((60, 705), "Warning shows for", font=font(32), fill=GREY, anchor="lm")
+        self._btn(d, (400, 670, 480, 740), "-", "warn-")
+        d.text((570, 705), "%.1f s" % c["warning_s"], font=font(34), fill=WHITE, anchor="mm")
+        self._btn(d, (660, 670, 740, 740), "+", "warn+")
+        self._choice(d, 760, "Sound", "On" if c["sound"] else "Off", "sound", self.ON if c["sound"] else None)
+        self._btn(d, (60, 860, 380, 930), "ON" if c["enabled"] else "OFF", "toggle",
                   self.ON if c["enabled"] else self.OFF)
-        self._btn(d, (420, 680, 740, 750), "Test alert", "test")
+        self._btn(d, (420, 860, 740, 930), "Test alert", "test")
         if S.update_ver:
-            self._btn(d, (60, 770, 740, 840), "Install update v%s" % S.update_ver, "update", (230, 130, 30))
+            self._btn(d, (60, 950, 740, 1020), "Install update v%s" % S.update_ver, "update", (230, 130, 30))
         else:
-            self._btn(d, (60, 770, 740, 840), "Check for updates", "update", (40, 44, 56), font(30))
-        d.text((400, 868), status or "v%s" % __version__, font=font(24), fill=(255, 210, 60) if status else GREY,
+            self._btn(d, (60, 950, 740, 1020), "Check for updates", "update", (40, 44, 56), font(30))
+        d.text((400, 1042), status or "v%s" % __version__, font=font(24), fill=(255, 210, 60) if status else GREY,
                anchor="mm")
+        return im
+
+    def render_list(self, d, im, c):
+        """The dropdown's list: every region as a button, two columns."""
+        d.text((400, 48), "Choose your region", font=font(44, True), fill=WHITE, anchor="mm")
+        half = (len(OBLASTS) + 1) // 2
+        for i, name in enumerate(OBLASTS):
+            col, row = divmod(i, half)
+            x0 = 40 + col * 370
+            y0 = 100 + row * 54
+            on = name == c["home_oblast"]
+            self._btn(d, (x0, y0, x0 + 350, y0 + 50), "", "pick:%d" % i, self.ON if on else None)
+            d.text((x0 + 175, y0 + 25), name, font=fit(name, 24, on, 330), fill=WHITE, anchor="mm")
+        self._btn(d, (40, 970, 760, 1040), "Cancel", "dd-close", (40, 44, 56))
+        return im
+
+    def render_areas(self, d, im, c):
+        """Second dropdown: the oblast capital and/or a raion inside the chosen oblast."""
+        d.text((400, 40), "Choose the place", font=font(44, True), fill=WHITE, anchor="mm")
+        d.text((400, 84), c["home_oblast"], font=fit(c["home_oblast"], 28, False, 700), fill=GREY, anchor="mm")
+        cur = area_label(c)
+        for i, (lab, _) in enumerate(area_options(c["home_oblast"])):
+            y0 = 120 + i * 76
+            self._btn(d, (40, y0, 760, y0 + 66), "", "area:%d" % i, self.ON if lab == cur else None)
+            d.text((400, y0 + 33), lab, font=fit(lab, 30, lab == cur, 680), fill=WHITE, anchor="mm")
+        self._btn(d, (40, 970, 760, 1040), "Cancel", "dd-close", (40, 44, 56))
         return im
 
     def hit(self, x, y):
@@ -472,14 +630,32 @@ class Menu:
 
 def handle(act):
     c = S.cfg
-    if act in ("region-", "region+"):
-        i = (OBLASTS.index(c["home_oblast"]) if c["home_oblast"] in OBLASTS else 0) + (1 if act == "region+" else -1)
-        r = OBLASTS[i % len(OBLASTS)]
-        c.update(home_oblast=r, home_titles=[r] if r.startswith("м.") else [], nearby=NEARBY.get(r, []))
+    if act == "dd":
+        S.dd = "oblast"
+        return ""
+    elif act == "dd2":
+        S.dd = "area"
+        return ""
+    elif act == "none":
+        return ""
+    elif act.startswith("area:"):
+        opts = area_options(c["home_oblast"])
+        c["home_area"] = opts[int(act[5:]) % len(opts)][1]
+        S.dd = False
+    elif act == "dd-close":
+        S.dd = False
+        return ""
+    elif act.startswith("pick:"):
+        r = OBLASTS[int(act[5:]) % len(OBLASTS)]
+        c.update(home_oblast=r, home_titles=[r] if r.startswith("м.") else [], nearby=NEARBY.get(r, []),
+                 home_area=None)
+        S.dd = "area" if len(area_options(r)) > 1 else False   # straight on to the second dropdown
     elif act == "corner":
         c["corner"] = CORNERS[(CORNERS.index(c["corner"]) + 1) % len(CORNERS)]
     elif act in ("size-", "size+"):
         c["width_m"] = round(max(0.12, min(0.48, c["width_m"] + (0.03 if act == "size+" else -0.03))), 2)
+    elif act in ("warn-", "warn+"):
+        c["warning_s"] = round(max(0.2, min(30.0, float(c["warning_s"]) + (0.2 if act == "warn+" else -0.2))), 1)
     elif act == "calm":
         c["show_when_calm"] = not c["show_when_calm"]
     elif act == "sound":
@@ -503,8 +679,30 @@ def steamvr_running():
     openvr.shutdown()
     return True
 
+def register_autostart():
+    """Windows: tell SteamVR to launch this app by itself whenever SteamVR starts (no console window)."""
+    try:
+        os.makedirs(CONF_DIR, exist_ok=True)
+        exe = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+        manifest = {"source": "builtin", "applications": [{
+            "app_key": "airalert.launcher", "launch_type": "binary", "is_dashboard_overlay": True,
+            "binary_path_windows": exe if os.path.exists(exe) else sys.executable,
+            "arguments": '"%s"' % SELF, "working_directory": DIR,
+            "strings": {"en_us": {"name": "Air Alert Overlay", "description": "Ukraine air raid alerts"}}}]}
+        path = os.path.join(CONF_DIR, "airalert.vrmanifest")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(manifest, f, indent=2)
+        apps = openvr.VRApplications()
+        apps.addApplicationManifest(path)
+        apps.setApplicationAutoLaunch("airalert.launcher", True)
+        log("Registered with SteamVR to start automatically")
+    except Exception as e:
+        log("could not register SteamVR autostart:", e)
+
 def run():
     vr = openvr.init(openvr.VRApplication_Overlay)
+    if IS_WIN:
+        register_autostart()
     ov = openvr.VROverlay()
     hud, menu = Hud(ov), Menu()
     mh, th = ov.createDashboardOverlay(APP_KEY + ".dashboard", "Air Alert")
@@ -545,8 +743,8 @@ def run():
         v = evaluate()
         c = S.cfg
         if v["level"] != last:
-            if last != -2 and not (last == -1 and v["level"] == 0):
-                banner_until = now + int(c["banner_seconds"])
+            if not (last == -2 and v["level"] == 0) and not (last == -1 and v["level"] == 0):
+                banner_until = now + float(c["warning_s"])
             if c["sound"]:
                 if v["level"] >= 1 and v["level"] > last:
                     play("red" if v["level"] == 2 else "yellow")
@@ -554,7 +752,8 @@ def run():
                     play("clear")
             last = v["level"]
         full = now < banner_until
-        visible = bool(c["enabled"]) and (v["level"] != 0 or full or c["show_when_calm"])
+        # Every warning (incl. NO DATA and active alerts) vanishes after the chosen time; the optional badge stays.
+        visible = bool(c["enabled"]) and (full or c["show_when_calm"])
         if visible:
             key = (tuple(v.values()), full, c["width_m"])
             if key != hud_key:
@@ -563,13 +762,13 @@ def run():
         hud.show(visible)
 
         shown = S.ustatus or status
-        mkey = (tuple(v.values()), shown, S.update_ver, c["home_oblast"], c["corner"], c["width_m"],
-                c["show_when_calm"], c["sound"], c["enabled"])
+        mkey = (tuple(v.values()), shown, S.update_ver, getattr(S, "dd", False), c["home_oblast"], str(c.get("home_area")), c["corner"], c["width_m"],
+                c["show_when_calm"], c["sound"], c["enabled"], c["warning_s"])
         if mkey != menu_key:
             im = menu.render(v, c, shown)
             ov.setOverlayRaw(mh, to_texture(im), im.width, im.height, 4)
             menu_key = mkey
-        time.sleep(0.25)
+        time.sleep(0.1)
 
 
 # ------------------------------------------------------------------ settings page (headset browser: http://localhost:8765)
@@ -583,7 +782,12 @@ button{padding:12px 24px;border:0;border-radius:6px;background:#2e7d32;color:#ff
 <div class=s style="background:@@COLOR@@">@@STATUS@@</div>
 <form method=post>
 <label>alerts.in.ua API token</label><input name=token type=password placeholder="@@TOKEN@@">
-<label>Region</label><select name=oblast>@@OPTS@@</select>
+<label>Region</label><select name=oblast id=ob onchange=fill()>@@OPTS@@</select>
+<label>Place <small>(oblast capital or raion)</small></label><select name=area id=ar></select>
+<script>var AREAS=@@AREAS@@,CUR=@@CURAREA@@;
+function fill(){var o=document.getElementById('ob').value,a=document.getElementById('ar');a.innerHTML='';
+(AREAS[o]||['Whole oblast (oblast-wide alerts)']).forEach(function(t,i){var e=document.createElement('option');e.value=i;e.text=t;
+if(o==CUR[0]&&t==CUR[1])e.selected=true;a.add(e)})}fill();</script>
 <label>My city / district names <small>(comma separated, exact names as on the alert map, e.g. м. Львів)</small></label>
 <input name=home value="@@HOME@@">
 <label>Also show alerts from <small>(comma separated regions)</small></label>
@@ -609,7 +813,10 @@ class Web(BaseHTTPRequestHandler):
         opts = "".join("<option%s>%s</option>" % (" selected" if o == c["home_oblast"] else "", o) for o in OBLASTS)
         page = (PAGE.replace("@@COLOR@@", "rgb%s" % (col,)).replace("@@STATUS@@", html.escape(status))
                 .replace("@@TOKEN@@", "saved - leave blank to keep" if c["token"] else "paste token here")
-                .replace("@@OPTS@@", opts).replace("@@HOME@@", html.escape(", ".join(c["home_titles"])))
+                .replace("@@OPTS@@", opts)
+                .replace("@@AREAS@@", json.dumps({o: [l for l, _ in area_options(o)] for o in OBLASTS}, ensure_ascii=False))
+                .replace("@@CURAREA@@", json.dumps([c["home_oblast"], area_label(c)], ensure_ascii=False))
+                .replace("@@HOME@@", html.escape(", ".join(c["home_titles"])))
                 .replace("@@NEAR@@", html.escape(", ".join(c["nearby"])))).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -626,7 +833,13 @@ class Web(BaseHTTPRequestHandler):
         c = S.cfg
         if one("token"):
             c["token"] = one("token")
-        c.update(home_oblast=one("oblast") or c["home_oblast"], home_titles=split(one("home")), nearby=split(one("nearby")))
+        ob = one("oblast") or c["home_oblast"]
+        opts = area_options(ob)
+        try:
+            area = opts[int(one("area") or 0)][1]
+        except (ValueError, IndexError):
+            area = None
+        c.update(home_oblast=ob, home_area=area, home_titles=split(one("home")), nearby=split(one("nearby")))
         save_cfg(c)
         S.wake.set()
         self.send_response(303); self.send_header("Location", "/"); self.end_headers()
@@ -689,6 +902,24 @@ def main():
     if openvr is None:
         sys.exit("pyopenvr is not installed - run install.sh")
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    if IS_WIN and sys.stdout is None:  # pythonw has no console: keep a small log file instead
+        os.makedirs(CONF_DIR, exist_ok=True)
+        lp = os.path.join(CONF_DIR, "log.txt")
+        if os.path.exists(lp) and os.path.getsize(lp) > 200000:
+            os.replace(lp, lp + ".old")
+        sys.stdout = sys.stderr = open(lp, "a", encoding="utf-8", buffering=1)
+    if fcntl or msvcrt:  # only one copy at a time (autostart + manual start / update respawn): wait for our turn
+        os.makedirs(CONF_DIR, exist_ok=True)
+        S.lock = open(os.path.join(CONF_DIR, "lock"), "w")
+        if fcntl:
+            fcntl.flock(S.lock, fcntl.LOCK_EX)
+        else:
+            while True:
+                try:
+                    msvcrt.locking(S.lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(1)
     rollback_guard()
     try:
         srv = HTTPServer(("127.0.0.1", int(S.cfg["web_port"])), Web)
