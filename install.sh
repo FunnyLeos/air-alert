@@ -30,9 +30,19 @@ chmod 755 "$INSTALL_DIR/alert_overlay.py" "$INSTALL_DIR/uninstall.sh" 2>/dev/nul
 rm -f "$CONFIG_DIR/pending_update"
 
 echo "==> Preparing the app (about a minute)"
-[ -x "$LIBS/bin/python" ] || python3 -m venv "$LIBS"
-"$LIBS/bin/pip" install --quiet --upgrade pip
-"$LIBS/bin/pip" install --quiet "openvr==$PYOPENVR_VERSION" "pillow>=10.1" requests
+# A SteamOS update can swap the system Python and leave an older private folder broken ("No module named pip"):
+# if it cannot import pip, rebuild it from scratch.
+if [ -d "$LIBS" ] && ! "$LIBS/bin/python" -c "import pip" >/dev/null 2>&1; then rm -rf "$LIBS"; fi
+if [ ! -x "$LIBS/bin/python" ]; then
+  python3 -m venv "$LIBS" 2>/dev/null || { rm -rf "$LIBS"; python3 -m venv --without-pip "$LIBS"; }
+fi
+if ! "$LIBS/bin/python" -c "import pip" >/dev/null 2>&1; then   # this Python ships without pip: fetch it
+  curl -fsSL https://bootstrap.pypa.io/get-pip.py -o "$INSTALL_DIR/get-pip.py"
+  "$LIBS/bin/python" "$INSTALL_DIR/get-pip.py" --quiet
+  rm -f "$INSTALL_DIR/get-pip.py"
+fi
+"$LIBS/bin/python" -m pip install --quiet --upgrade pip
+"$LIBS/bin/python" -m pip install --quiet "openvr==$PYOPENVR_VERSION" "pillow>=10.1" requests
 PKG_DIR="$("$LIBS/bin/python" -c 'import importlib.util, os; print(os.path.dirname(importlib.util.find_spec("openvr").origin))')"
 curl -fsSL -o "$PKG_DIR/libopenvr_api_64.so" \
   "https://raw.githubusercontent.com/ValveSoftware/openvr/$OPENVR_TAG/bin/$OPENVR_ARCH/libopenvr_api.so"
